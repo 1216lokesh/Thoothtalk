@@ -1,0 +1,93 @@
+name: CI Workflow - RCT Education Web
+
+on:
+  push:
+    branches: [ "main", "master", "origin" ]
+  pull_request:
+    branches: [ "main", "master", "origin" ]
+
+jobs:
+  test:
+    name: Run Automated Tests
+    runs-on: ubuntu-latest
+
+    # Service containers to run with this job
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: yes
+          MYSQL_DATABASE: rct_app
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
+
+    steps:
+      # Step 1: Checkout the repository
+      - name: Checkout Repository
+        uses: actions/checkout@v3
+
+      # Step 2: Setup PHP Runtime and Extensions
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: mysqli, pdo_mysql, json, mbstring, session
+          coverage: none
+
+      # Step 3: Setup Python Runtime
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      # Step 4: Install System dependencies (Xvfb for headless browser testing, ffmpeg for video)
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg xvfb libgbm1 libasound2
+
+      # Step 5: Install Python Package Dependencies
+      - name: Install Python Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          pip install selenium openpyxl requests playwright
+
+      # Step 6: Install Playwright Browser Binaries
+      - name: Install Playwright Browsers
+        run: |
+          playwright install --with-deps
+
+      # Step 7: Configure Database Credentials for CI Environment
+      - name: Configure database host in PHP files
+        run: |
+          # Replace 'localhost' with '127.0.0.1' to force TCP/IP connections to the MySQL service container
+          sed -i "s/define('DB_HOST', 'localhost')/define('DB_HOST', '127.0.0.1')/g" backend/config/config.php
+          sed -i "s/localhost/127.0.0.1/g" backend/includes/db.php
+
+      # Step 8: Initialize Database Schema and Insert Seed Data
+      - name: Initialize Database Schema
+        run: |
+          # Load schema and seed data into the 'rct_app' database
+          mysql -h 127.0.0.1 -u root rct_app < backend/config/schema_rct_app.sql
+
+      # Step 9: Replicate local XAMPP / htdocs path structure and start local PHP web server
+      - name: Start PHP Local Web Server
+        run: |
+          # Create a htdocs directory and symlink the repository root into it.
+          # This maps URL paths like 'http://localhost/rct-education-web/...' correctly.
+          mkdir htdocs
+          ln -s $(pwd) htdocs/rct-education-web
+          
+          # Start the server on port 80 (using sudo) from the htdocs root folder
+          sudo php -S 127.0.0.1:80 -t htdocs &
+          
+          # Wait a few seconds for the server to spin up and check its status
+          sleep 4
+          curl -I http://127.0.0.1/rct-education-web/index.php
+
+      # Step 10: Run the comprehensive tests under Xvfb (Virtual Framebuffer for headless Chrome)
+      - name: Run QA Test Suite
+        run: |
+          xvfb-run --server-args="-screen 0 1280x1024x24" python backend/automated_tests/run_comprehensive_tests.py
